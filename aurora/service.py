@@ -115,9 +115,17 @@ class Assistente:
         ):
             eventos.append(evento)
         atualizada = await self.obter_sessao(session.id)
+        pendentes = confirmacoes_pendentes(atualizada) if atualizada else []
+        resposta = _texto_da_resposta(eventos)
+        if not resposta and pendentes:
+            # A execução parou esperando a aprovação: o modelo ainda não falou.
+            # Devolve ao morador a descrição da pendência, em português.
+            resposta = "\n".join(
+                p["descricao"] or "A ação aguarda a sua aprovação na tela de confirmação." for p in pendentes
+            )
         return {
-            "resposta": _texto_da_resposta(eventos),
-            "confirmacoes_pendentes": confirmacoes_pendentes(atualizada) if atualizada else [],
+            "resposta": resposta,
+            "confirmacoes_pendentes": pendentes,
         }
 
     async def enviar_mensagem(self, session_id: str, texto: str) -> dict[str, Any] | None:

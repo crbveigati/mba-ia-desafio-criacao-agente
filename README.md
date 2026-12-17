@@ -30,7 +30,7 @@ Outras decisões:
 - **Dados do condomínio** em SQLite (`var/condominio.db`), carregados de `dados/*.json` (que nunca são alterados). Reservas canceladas ficam no banco com status `cancelada`.
 - **Rotas de verificação** (`/apartamentos/{n}/reservas|visitantes`) leem o banco direto, sem modelo.
 - **Códigos de reserva** novos têm o formato `AUR-XXXXXXXX` (8 caracteres aleatórios) e passam pela tabela `codigos_emitidos` (chave primária), que a restauração nunca apaga: um código nunca se repete, nem de reserva cancelada, nem depois de restaurar.
-- **Modelos**: Gemini pelo Google AI Studio, configurável por variável (`AURORA_MODELO_PRINCIPAL`, `AURORA_MODELO_ESPECIALISTAS`; padrão `gemini-2.5-flash`).
+- **Modelos**: Gemini pelo Google AI Studio, configurável por variável (`AURORA_MODELO_PRINCIPAL`, `AURORA_MODELO_ESPECIALISTAS`; padrão `gemini-3.5-flash-lite`).
 
 Contrato da API (`aurora/api.py`):
 
@@ -103,8 +103,10 @@ Contrato da API (`aurora/api.py`):
 |---|---|
 | `GOOGLE_API_KEY` | chave do Google AI Studio (obrigatória) |
 | `GOOGLE_GENAI_USE_VERTEXAI` | `FALSE` (usa o AI Studio) |
-| `AURORA_MODELO_PRINCIPAL` | modelo do agente principal (padrão `gemini-2.5-flash`) |
+| `AURORA_MODELO_PRINCIPAL` | modelo do agente principal (padrão `gemini-3.5-flash-lite`) |
 | `AURORA_MODELO_ESPECIALISTAS` | modelo dos especialistas (padrão: o mesmo do principal) |
+| `AURORA_TENTATIVAS_MODELO` | tentativas por chamada ao Gemini quando ele responde 429 ou 5xx (padrão 6) |
+| `AURORA_ESPERA_INICIAL_MODELO` | espera inicial, em segundos, antes da nova tentativa (padrão 15; cresce até 60) |
 
 Opcionais: `AURORA_PORTA` (8000), `AURORA_HOST` (0.0.0.0), `AURORA_VAR_DIR` (pasta dos bancos, padrão `var/`).
 
@@ -121,3 +123,21 @@ Opcionais: `AURORA_PORTA` (8000), `AURORA_HOST` (0.0.0.0), `AURORA_VAR_DIR` (pas
 
 - `uv run pytest -q`: testes das garantias com um modelo simulado (`tests/fake_llm.py`), que exercita de verdade Runner, transferências, confirmação de tools, sessão em SQLite e AgentTool.
 - `uv run python tests/servidor_fake.py` sobe a mesma API com o modelo simulado; `uv run python tests/fluxo_avaliador.py --fase 1` roda os passos 1 a 12 do fluxo do avaliador, e `--fase 2`, depois de reiniciar a API, roda os passos 13 e 14. O script também funciona contra a API real, com Gemini.
+
+## Execução com o Gemini de verdade
+
+Em 16/12/2026 o fluxo do avaliador (`tests/fluxo_avaliador.py`, passos 1 a 14, com reinício da API entre as fases) foi rodado contra a API com o Gemini real, pela chave do Google AI Studio.
+
+- **Modelo padrão trocado para `gemini-3.5-flash-lite`.** O `gemini-2.5-flash` (e o `gemini-2.5-flash-lite`) responde `404 NOT_FOUND: This model is no longer available to new users` para chaves novas do AI Studio.
+- **Limite por minuto.** O plano gratuito permite 15 requisições por minuto por modelo, e uma conversa com transferências e tools faz várias chamadas. No primeiro teste completo o passo 10 recebeu `429 RESOURCE_EXHAUSTED` (limite por minuto) e a API devolveu 500. Agora cada modelo é embrulhado em `Gemini(retry_options=HttpRetryOptions(...))` (`aurora/agents.py`, `modelo_gemini`), que espera e tenta de novo em 429, 500, 502, 503 e 504 (até 6 tentativas, espera de 15 s crescendo até 60 s).
+- **Respostas vazias na confirmação.** Quando a tool pede aprovação, a execução para antes de o modelo escrever, e `resposta` vinha vazia. Agora, se não há texto e existe confirmação pendente, a API devolve a descrição da pendência (por exemplo, "Reservar Salão de festas em 2030-04-20 gera cobrança de R$ 150.00. Aprove ou recuse na tela de confirmação.") (`aurora/service.py`).
+- **Pergunta com dois assuntos.** No passo 3 (reservas e visitantes), o especialista de visitantes respondia só sobre visitantes e mandava o morador "solicitar ao especialista de reservas". As instruções agora pedem que o especialista atenda a sua parte e transfira para o outro quando a mensagem tem dois assuntos, sem citar nomes de agentes (`aurora/agents.py`).
+
+Resultados:
+
+| Modelo | Passos 1 a 12 | Passos 13 e 14 (após reiniciar a API) |
+|---|---|---|
+| `gemini-3.5-flash-lite` (padrão) | todos ok | todos ok |
+| `gemini-3.1-flash-lite` | todos ok | todos ok |
+
+Nos dois modelos passaram o isolamento entre apartamentos (passos 3, 4 e 10), a confirmação negada, aprovada e reenviada com 409 (7 e 8), os 409 e 404 do passo 9, o visitante com "já estou confirmando" (11), o regulamento com só o capítulo consultado (12), a persistência depois do reinício (13) e a disputa simultânea com uma única reserva (14). Os 7 testes de `pytest` continuam passando.

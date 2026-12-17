@@ -18,7 +18,9 @@ from typing import Any
 
 from google.adk.agents import LlmAgent
 from google.adk.apps import App, ResumabilityConfig
+from google.adk.models.google_llm import Gemini
 from google.adk.tools.agent_tool import AgentTool
+from google.genai import types
 
 from . import config, tools
 
@@ -36,6 +38,12 @@ Regras que você sempre segue:
   aparece na tela de confirmação.
 - Datas sempre no formato AAAA-MM-DD ao chamar as tools.
 - Responda em português, de forma curta.
+- Se o morador pedir mais de uma coisa na mesma mensagem (por exemplo,
+  reservas e visitantes), atenda a sua parte e, antes de responder, transfira
+  para o especialista da outra parte. Nunca peça ao morador para falar com
+  outro especialista e nunca cite nomes de agentes: para ele existe só o
+  assistente.
+- Não encerre um turno sem texto para o morador.
 """
 
 INSTRUCAO_PRINCIPAL = """
@@ -54,7 +62,9 @@ Você conduz a conversa e distribui o trabalho:
 INSTRUCAO_RESERVAS = """
 Você é o especialista em reservas das áreas comuns do Residencial Aurora.
 Use as tools: listar_areas, verificar_disponibilidade, listar_minhas_reservas,
-reservar_area e cancelar_reserva. Para reservar, chame reservar_area direto
+reservar_area e cancelar_reserva. Se pedirem as reservas junto com os
+visitantes, liste as reservas com listar_minhas_reservas e transfira para
+especialista_visitantes. Para reservar, chame reservar_area direto
 (ela confere a agenda e pede a aprovação quando há taxa). Para cancelar, chame
 cancelar_reserva com a área e a data. Quando o assunto não for reservas,
 transfira de volta para assistente_aurora.
@@ -64,7 +74,9 @@ INSTRUCAO_VISITANTES = """
 Você é o especialista em visitantes do Residencial Aurora.
 Use as tools: autorizar_visitante e listar_meus_visitantes. Para liberar a
 entrada de alguém, chame autorizar_visitante com o nome e a data; a liberação
-sempre aguarda a aprovação do morador na tela de confirmação. Quando o assunto
+sempre aguarda a aprovação do morador na tela de confirmação. Se a pergunta
+também era sobre reservas, inclua na resposta as reservas que já aparecem na
+conversa. Quando o assunto
 não for visitantes, transfira de volta para assistente_aurora.
 """ + REGRAS_COMUNS
 
@@ -78,11 +90,35 @@ Você é o especialista no regulamento interno do Residencial Aurora.
 """
 
 
+def modelo_gemini(modelo: Any) -> Any:
+    """Envolve o nome do modelo Gemini com novas tentativas em 429/5xx.
+
+    No plano gratuito o limite é de 15 requisições por minuto por modelo; uma
+    conversa com transferências e tools faz várias chamadas, então esperar e
+    tentar de novo evita que a API devolva 500 no meio do fluxo. Objetos de
+    modelo (por exemplo, o modelo simulado dos testes) passam direto.
+    """
+    if not isinstance(modelo, str):
+        return modelo
+    return Gemini(
+        model=modelo,
+        retry_options=types.HttpRetryOptions(
+            attempts=config.TENTATIVAS_MODELO,
+            initial_delay=config.ESPERA_INICIAL_MODELO,
+            max_delay=60,
+            exp_base=1.5,
+            http_status_codes=[429, 500, 502, 503, 504],
+        ),
+    )
+
+
 def construir_agente_principal(
     modelo_principal: Any | None = None, modelo_especialistas: Any | None = None
 ) -> LlmAgent:
     modelo_principal = modelo_principal or config.MODELO_PRINCIPAL
     modelo_especialistas = modelo_especialistas or config.MODELO_ESPECIALISTAS
+    modelo_principal = modelo_gemini(modelo_principal)
+    modelo_especialistas = modelo_gemini(modelo_especialistas)
 
     especialista_reservas = LlmAgent(
         name="especialista_reservas",

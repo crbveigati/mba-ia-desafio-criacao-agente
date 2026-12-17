@@ -125,6 +125,3 @@ class FakeLlm(BaseLlm):
         linha = next((l for l in texto.splitlines() if "domingo" in l.lower()), "Não encontrei.")
         return _texto(linha.strip() + " (Capítulo IV, Art. 22)")
 
-
-def modelos_fake() -> tuple[dict, ...]:
-    return ()
